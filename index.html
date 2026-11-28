@@ -2,47 +2,44 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=2.0, user-scalable=yes" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>MI Land & Property Map</title>
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/esri-leaflet@3.0.12/dist/esri-leaflet.js"></script>
 
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
     html, body, #map { height: 100%; width: 100%; background: #0f172a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 
-    /* Top Status Pill */
     #top-bar {
       position: fixed; top: max(12px, env(safe-area-inset-top)); left: 12px; right: 12px; z-index: 1000;
       display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none;
     }
     .pill {
-      pointer-events: auto; background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(8px);
+      pointer-events: auto; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(8px);
       color: #f8fafc; border: 1px solid rgba(255,255,255,0.16); border-radius: 12px;
       padding: 8px 12px; font-size: 12px; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      max-width: 72%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .legend { display: flex; align-items: center; gap: 10px; font-size: 12px; white-space: nowrap; }
     .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; }
 
-    /* Bottom Controls */
     #controls {
       position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 12px; right: 12px; z-index: 1000;
       display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;
     }
     button {
       border: none; border-radius: 14px; padding: 14px 8px; font-size: 14px; font-weight: 700;
-      color: #fff; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(255,255,255,0.18);
+      color: #fff; background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(255,255,255,0.18);
       box-shadow: 0 6px 18px rgba(0,0,0,0.45); cursor: pointer;
     }
     button:active { transform: scale(0.97); }
     button.active { background: #16a34a; border-color: #4ade80; }
     button.gps-on { background: #2563eb; border-color: #60a5fa; }
 
-    /* Parcel Info Card */
     #info-card {
       position: fixed; bottom: calc(78px + env(safe-area-inset-bottom)); left: 12px; right: 12px; z-index: 1000;
       background: rgba(15, 23, 42, 0.96); color: #f8fafc; border: 1px solid rgba(255,255,255,0.22);
@@ -66,7 +63,7 @@
 <body>
 
   <div id="top-bar">
-    <div class="pill" id="status-text">Zoom: 13 • Tap parcel for owner</div>
+    <div class="pill" id="status-text">Z:13 • Zoom to 14+ for parcels</div>
     <div class="pill legend">
       <span><i class="dot" style="background:#22c55e;"></i>Public</span>
       <span><i class="dot" style="background:#f97316;"></i>Private</span>
@@ -89,7 +86,6 @@
   </div>
 
   <script>
-    // 1. Initialize Map with full zoom in/out range
     const map = L.map('map', {
       center: [43.6156, -84.2472],
       zoom: 13,
@@ -98,7 +94,6 @@
       zoomControl: false
     });
 
-    // 2. Base Layers (Esri Satellite + Labels vs Topo)
     const satLayer = L.layerGroup([
       L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
         minZoom: 3, maxZoom: 19, attribution: 'Esri'
@@ -112,7 +107,25 @@
       minZoom: 3, maxZoom: 19, attribution: 'Esri Topo'
     });
 
-    // Helper to extract matching property values regardless of exact field casing
+    const publicLayerGroup = L.layerGroup();
+    const privateLayerGroup = L.layerGroup();
+    const boundariesGroup = L.layerGroup([publicLayerGroup, privateLayerGroup]).addTo(map);
+
+    const statusText = document.getElementById('status-text');
+    let gpsAccuracyFt = null;
+    let parcelStatusNote = '';
+
+    function updateStatus(override) {
+      if (override) {
+        statusText.textContent = override;
+        return;
+      }
+      const z = map.getZoom();
+      const gpsPart = gpsAccuracyFt !== null ? `GPS ±${gpsAccuracyFt}ft • ` : '';
+      const hint = parcelStatusNote || (z < 14 ? 'Zoom to 14+ for parcels' : 'Tap parcel for owner');
+      statusText.textContent = `${gpsPart}Z:${z} • ${hint}`;
+    }
+
     function pickField(props, candidates) {
       if (!props) return '';
       const keys = Object.keys(props);
@@ -125,84 +138,6 @@
       return '';
     }
 
-    // 3. Michigan Public Lands (MI DNR Open Data ArcGIS Service)
-    const miPublicLands = L.esri.featureLayer({
-      url: 'https://services3.arcgis.com/Jdnp1TjADvHctD9E/arcgis/rest/services/Michigan_DNR_Parcels/FeatureServer/0',
-      minZoom: 11,
-      style: () => ({
-        color: '#22c55e',
-        weight: 2,
-        fillColor: '#22c55e',
-        fillOpacity: 0.22
-      })
-    });
-
-    miPublicLands.on('click', (e) => {
-      L.DomEvent.stopPropagation(e);
-      const p = e.layer?.feature?.properties || {};
-      const name = pickField(p, ['MANAGING_A', 'UNIT_NAME', 'NAME', 'OWNER', 'AGENCY']) || 'State of Michigan / DNR Land';
-      const acresRaw = pickField(p, ['GIS_ACRES', 'ACRES', 'SHAPE_Area']);
-      const acres = acresRaw && !Number.isNaN(Number(acresRaw)) ? `${Number(acresRaw).toFixed(1)} acres` : '';
-      showCard('PUBLIC LAND', 'badge-public', name, ['Michigan DNR / Public', acres].filter(Boolean).join(' • '));
-    });
-
-    // 4. County Private Parcels & Owner Names (Midland County Public GIS Endpoint)
-    const countyParcels = L.esri.featureLayer({
-      url: 'https://gis.co.midland.mi.us/arcgis/rest/services/Public/Parcels/MapServer/0',
-      minZoom: 13,
-      style: () => ({
-        color: '#f97316',
-        weight: 1.6,
-        fillColor: '#f97316',
-        fillOpacity: 0.08
-      })
-    });
-
-    countyParcels.on('click', (e) => {
-      L.DomEvent.stopPropagation(e);
-      const p = e.layer?.feature?.properties || {};
-      const owner = pickField(p, ['OWNERNAME', 'OWNER_NAME', 'OWNER', 'TAXPAYER', 'NAME1', 'DEEDED_OWNER']) || 'Owner Name Not Listed';
-      const addr = pickField(p, ['SITEADDR', 'PROPADDR', 'ADDRESS', 'PROP_ADDR', 'SITUS_ADDR']);
-      const parcelId = pickField(p, ['PARCELID', 'PARCEL_ID', 'PIN', 'PROP_ID']);
-      const acresRaw = pickField(p, ['ACRES', 'CALCACRES', 'DEED_ACRES', 'GIS_ACRES']);
-      const acres = acresRaw && !Number.isNaN(Number(acresRaw)) ? `${Number(acresRaw).toFixed(2)} acres` : '';
-
-      const details = [
-        addr ? `Address: ${addr}` : '',
-        acres,
-        parcelId ? `ID: ${parcelId}` : ''
-      ].filter(Boolean).join(' • ') || 'Private Parcel';
-
-      showCard('PRIVATE PROPERTY', 'badge-private', owner, details);
-    });
-
-    let parcelErrorShown = false;
-    countyParcels.on('requesterror', () => {
-      if (!parcelErrorShown) {
-        parcelErrorShown = true;
-        updateStatus('County parcel server blocked or offline');
-      }
-    });
-
-    const boundariesGroup = L.layerGroup([miPublicLands, countyParcels]).addTo(map);
-
-    // 5. Status & Zoom Readout
-    const statusText = document.getElementById('status-text');
-    let gpsAccuracyFt = null;
-
-    function updateStatus(extraMsg) {
-      const z = map.getZoom();
-      const zoomHint = z < 13 ? 'Zoom in for parcels' : 'Tap parcel for owner';
-      const gpsPart = gpsAccuracyFt !== null ? `GPS ±${gpsAccuracyFt}ft • ` : '';
-      statusText.textContent = extraMsg || `${gpsPart}Z:${z} • ${zoomHint}`;
-    }
-
-    map.on('zoomend moveend', () => {
-      parcelErrorShown = false;
-      updateStatus();
-    });
-
-    // 6. Info Card Helper
     const infoCard = document.getElementById('info-card');
     function showCard(badgeText, badgeClass, title, details) {
       const badge = document.getElementById('card-badge');
@@ -214,7 +149,129 @@
     }
     document.getElementById('close-card').onclick = () => infoCard.style.display = 'none';
 
-    // 7. Real-Time iPhone GPS Tracking
+    async function fetchArcGisPolygons(baseUrl, bounds, targetGroup, styleObj, onPolygonClick) {
+      const params = new URLSearchParams({
+        f: 'geojson',
+        where: '1=1',
+        geometry: `${bounds.getWest()},${bounds.getSouth()},${bounds.getEast()},${bounds.getNorth()}`,
+        geometryType: 'esriGeometryEnvelope',
+        inSR: '4326',
+        spatialRel: 'esriSpatialRelIntersects',
+        outFields: '*',
+        returnGeometry: 'true',
+        resultRecordCount: '500'
+      });
+
+      const res = await fetch(`${baseUrl}/query?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error.message || 'ArcGIS error');
+
+      targetGroup.clearLayers();
+      if (!data.features || !data.features.length) return 0;
+
+      const geoLayer = L.geoJSON(data, {
+        style: () => styleObj,
+        onEachFeature: (feature, layer) => {
+          layer.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            onPolygonClick(feature.properties || {});
+          });
+        }
+      });
+      geoLayer.addTo(targetGroup);
+      return data.features.length;
+    }
+
+    let loadTimer = null;
+    let linesOn = true;
+
+    async function refreshLandLayers() {
+      if (!linesOn) return;
+      const z = map.getZoom();
+      const b = map.getBounds();
+
+      if (z < 12) {
+        publicLayerGroup.clearLayers();
+        privateLayerGroup.clearLayers();
+        parcelStatusNote = 'Zoom in more for land lines';
+        updateStatus();
+        return;
+      }
+
+      parcelStatusNote = 'Loading lines...';
+      updateStatus();
+
+      const pubUrl = 'https://services3.arcgis.com/Jdnp1TjADvHctD9E/arcgis/rest/services/Michigan_DNR_Parcels/FeatureServer/0';
+      const privUrl = 'https://gis.co.midland.mi.us/arcgis/rest/services/Public/Parcels/MapServer/0';
+
+      let pubCount = 0;
+      let privCount = 0;
+      let privFailed = false;
+
+      try {
+        pubCount = await fetchArcGisPolygons(
+          pubUrl, b, publicLayerGroup,
+          { color: '#22c55e', weight: 2, fillColor: '#22c55e', fillOpacity: 0.22 },
+          (p) => {
+            const name = pickField(p, ['MANAGING_A', 'UNIT_NAME', 'NAME', 'OWNER', 'AGENCY']) || 'State of Michigan / DNR Land';
+            const acresRaw = pickField(p, ['GIS_ACRES', 'ACRES']);
+            const acres = acresRaw && !Number.isNaN(Number(acresRaw)) ? `${Number(acresRaw).toFixed(1)} acres` : '';
+            showCard('PUBLIC LAND', 'badge-public', name, ['Michigan DNR / Public', acres].filter(Boolean).join(' • '));
+          }
+        );
+      } catch (_) {
+        publicLayerGroup.clearLayers();
+      }
+
+      if (z >= 14) {
+        try {
+          privCount = await fetchArcGisPolygons(
+            privUrl, b, privateLayerGroup,
+            { color: '#f97316', weight: 1.5, fillColor: '#f97316', fillOpacity: 0.08 },
+            (p) => {
+              const owner = pickField(p, ['OWNERNAME', 'OWNER_NAME', 'OWNER', 'TAXPAYER', 'NAME1', 'DEEDED_OWNER']) || 'Owner Not Listed';
+              const addr = pickField(p, ['SITEADDR', 'PROPADDR', 'ADDRESS', 'PROP_ADDR', 'SITUS_ADDR']);
+              const parcelId = pickField(p, ['PARCELID', 'PARCEL_ID', 'PIN', 'PROP_ID']);
+              const acresRaw = pickField(p, ['ACRES', 'CALCACRES', 'DEED_ACRES']);
+              const acres = acresRaw && !Number.isNaN(Number(acresRaw)) ? `${Number(acresRaw).toFixed(2)} acres` : '';
+              showCard(
+                'PRIVATE PROPERTY',
+                'badge-private',
+                owner,
+                [addr ? `Addr: ${addr}` : '', acres, parcelId ? `ID: ${parcelId}` : ''].filter(Boolean).join(' • ') || 'Private Parcel'
+              );
+            }
+          );
+        } catch (_) {
+          privateLayerGroup.clearLayers();
+          privFailed = true;
+        }
+      } else {
+        privateLayerGroup.clearLayers();
+      }
+
+      if (z < 14) {
+        parcelStatusNote = pubCount ? `${pubCount} public • Zoom 14+ for parcels` : 'Zoom to 14+ for parcels';
+      } else if (privFailed && !pubCount) {
+        parcelStatusNote = 'County parcel server blocked/offline';
+      } else if (privFailed) {
+        parcelStatusNote = `${pubCount} public • County parcels blocked`;
+      } else {
+        parcelStatusNote = `${pubCount} pub / ${privCount} priv`;
+      }
+      updateStatus();
+    }
+
+    function scheduleLandRefresh() {
+      clearTimeout(loadTimer);
+      loadTimer = setTimeout(refreshLandLayers, 250);
+    }
+
+    map.on('moveend zoomend', scheduleLandRefresh);
+    scheduleLandRefresh();
+
+    // Real-Time GPS
     let watchId = null;
     let userMarker = null;
     let accuracyCircle = null;
@@ -224,10 +281,15 @@
     map.on('dragstart', () => { followUser = false; });
 
     btnGps.onclick = () => {
-      if (!navigator.geolocation) {
-        updateStatus('GPS not supported on browser');
+      if (!window.isSecureContext) {
+        updateStatus('GPS requires HTTPS (open GitHub Pages URL)');
         return;
       }
+      if (!navigator.geolocation) {
+        updateStatus('GPS not supported in this browser');
+        return;
+      }
+
       followUser = true;
       btnGps.classList.add('gps-on');
       btnGps.textContent = '📍 Locating...';
@@ -265,18 +327,19 @@
         (err) => {
           btnGps.classList.remove('gps-on');
           btnGps.textContent = '📍 Retry GPS';
-          updateStatus(
-            err.code === 1
-              ? 'Allow Location in Safari / iPhone Settings'
-              : 'GPS signal unavailable — try outside'
-          );
+          watchId = null;
+          if (err.code === 1) {
+            updateStatus('Enable Location in iPhone & Safari Settings');
+          } else if (err.code === 2) {
+            updateStatus('Location position unavailable');
+          } else {
+            updateStatus('GPS timed out — tap Retry GPS');
+          }
         },
-        { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+        { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 }
       );
     };
 
-    // 8. Toggle Property Lines
-    let linesOn = true;
     const btnLines = document.getElementById('btn-lines');
     btnLines.onclick = () => {
       linesOn = !linesOn;
@@ -284,14 +347,16 @@
         boundariesGroup.addTo(map);
         btnLines.classList.add('active');
         btnLines.textContent = '🗺️ Lines: ON';
+        scheduleLandRefresh();
       } else {
         map.removeLayer(boundariesGroup);
         btnLines.classList.remove('active');
         btnLines.textContent = '🗺️ Lines: OFF';
+        parcelStatusNote = 'Lines hidden';
+        updateStatus();
       }
     };
 
-    // 9. Toggle Satellite / Topo
     let isSat = true;
     const btnBase = document.getElementById('btn-base');
     btnBase.onclick = () => {
