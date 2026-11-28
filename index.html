@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MI Land & Property Map</title>
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/esri-leaflet@3.0.12/dist/esri-leaflet.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body, #map { height: 100%; width: 100%; background: #0f172a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+
+    /* Top Status Pill */
+    #top-bar {
+      position: fixed; top: max(12px, env(safe-area-inset-top)); left: 12px; right: 12px; z-index: 1000;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none;
+    }
+    .pill {
+      pointer-events: auto; background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(8px);
+      color: #f8fafc; border: 1px solid rgba(255,255,255,0.16); border-radius: 12px;
+      padding: 8px 12px; font-size: 13px; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+    }
+    .legend { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+    .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; }
+
+    /* Bottom Controls */
+    #controls {
+      position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 12px; right: 12px; z-index: 1000;
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;
+    }
+    button {
+      border: none; border-radius: 14px; padding: 14px 8px; font-size: 14px; font-weight: 700;
+      color: #fff; background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(255,255,255,0.18);
+      box-shadow: 0 6px 18px rgba(0,0,0,0.45); cursor: pointer;
+    }
+    button:active { transform: scale(0.97); }
+    button.active { background: #16a34a; border-color: #4ade80; }
+    button.gps-on { background: #2563eb; border-color: #60a5fa; }
+
+    /* Parcel Info Card */
+    #info-card {
+      position: fixed; bottom: calc(78px + env(safe-area-inset-bottom)); left: 12px; right: 12px; z-index: 1000;
+      background: rgba(15, 23, 42, 0.95); color: #f8fafc; border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 16px; padding: 14px 16px; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.6);
+    }
+    #info-card h3 { font-size: 16px; margin-bottom: 4px; }
+    #info-card p { font-size: 13px; color: #cbd5e1; line-height: 1.4; }
+    #close-card {
+      position: absolute; top: 10px; right: 12px; background: transparent; border: none;
+      color: #94a3b8; font-size: 20px; padding: 4px 8px; box-shadow: none;
+    }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px;
+      font-weight: 800; text-transform: uppercase; margin-bottom: 6px;
+    }
+    .badge-public { background: #166534; color: #bbf7d0; }
+    .badge-private { background: #9a3412; color: #fed7aa; }
+  </style>
+</head>
+<body>
+
+  <div id="top-bar">
+    <div class="pill" id="status-text">MI Land Map • Tap Parcel</div>
+    <div class="pill legend">
+      <span><i class="dot" style="background:#22c55e;"></i>Public</span>
+      <span><i class="dot" style="background:#f97316;"></i>Private</span>
+    </div>
+  </div>
+
+  <div id="map"></div>
+
+  <div id="info-card">
+    <button id="close-card" aria-label="Close">&times;</button>
+    <div id="card-badge" class="badge badge-public">PUBLIC LAND</div>
+    <h3 id="card-title">Parcel Name</h3>
+    <p id="card-details">Tap anywhere on a parcel to inspect ownership.</p>
+  </div>
+
+  <div id="controls">
+    <button id="btn-gps">📍 My Location</button>
+    <button id="btn-lines" class="active">🗺️ Lines: ON</button>
+    <button id="btn-base">🛰️ Satellite</button>
+  </div>
+
+  <script>
+    // 1. Initialize Map Centered on Michigan (Midland area)
+    const map = L.map('map', {
+      center: [43.6156, -84.2472],
+      zoom: 13,
+      zoomControl: false
+    });
+
+    // 2. Base Layers (Esri Satellite + Labels vs Topo)
+    const satLayer = L.layerGroup([
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 19, attribution: 'Esri'
+      }),
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 19
+      })
+    ]).addTo(map);
+
+    const topoLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19, attribution: 'Esri Topo'
+    });
+
+    // 3. Michigan Statewide Public Lands (MI DNR Open Data ArcGIS Service)
+    const miPublicLands = L.esri.featureLayer({
+      url: 'https://services3.arcgis.com/Jdnp1TjADvHctD9E/arcgis/rest/services/Michigan_DNR_Parcels/FeatureServer/0',
+      minZoom: 10,
+      style: () => ({
+        color: '#22c55e',
+        weight: 2,
+        fillColor: '#22c55e',
+        fillOpacity: 0.22
+      })
+    });
+
+    miPublicLands.on('click', (e) => {
+      L.DomEvent.stopPropagation(e);
+      const p = e.layer.feature.properties;
+      const name = p.MANAGING_A || p.UNIT_NAME || p.OWNER || 'State of Michigan / DNR Land';
+      const acres = p.GIS_ACRES ? `${Number(p.GIS_ACRES).toFixed(1)} acres` : '';
+      showCard('PUBLIC LAND', 'badge-public', name, `Managed by Michigan DNR ${acres ? '• ' + acres : ''}`);
+    });
+
+    // 4. County Private Parcels (Midland County Public GIS Endpoint — zoom in to level 14+)
+    const countyParcels = L.esri.featureLayer({
+      url: 'https://gis.co.midland.mi.us/arcgis/rest/services/Public/Parcels/MapServer/0',
+      minZoom: 14,
+      style: () => ({
+        color: '#f97316',
+        weight: 1.5,
+        fillColor: '#f97316',
+        fillOpacity: 0.06
+      })
+    });
+
+    countyParcels.on('click', (e) => {
+      L.DomEvent.stopPropagation(e);
+      const p = e.layer.feature.properties;
+      const owner = p.OWNERNAME || p.OWNER_NAME || p.OwnerName || p.TAXPAYER || 'Private Landowner';
+      const addr = p.SITEADDR || p.PROPADDR || p.Address || '';
+      const acres = p.ACRES || p.CALCACRES ? `${Number(p.ACRES || p.CALCACRES).toFixed(2)} acres` : '';
+      showCard('PRIVATE PROPERTY', 'badge-private', owner, [addr, acres].filter(Boolean).join(' • ') || 'Private Parcel');
+    });
+
+    const boundariesGroup = L.layerGroup([miPublicLands, countyParcels]).addTo(map);
+
+    // 5. Info Card Helper
+    const infoCard = document.getElementById('info-card');
+    function showCard(badgeText, badgeClass, title, details) {
+      const badge = document.getElementById('card-badge');
+      badge.textContent = badgeText;
+      badge.className = 'badge ' + badgeClass;
+      document.getElementById('card-title').textContent = title;
+      document.getElementById('card-details').textContent = details;
+      infoCard.style.display = 'block';
+    }
+    document.getElementById('close-card').onclick = () => infoCard.style.display = 'none';
+
+    // 6. Real-Time iPhone GPS Tracking
+    let watchId = null;
+    let userMarker = null;
+    let accuracyCircle = null;
+    let followUser = true;
+    const btnGps = document.getElementById('btn-gps');
+    const statusText = document.getElementById('status-text');
+
+    map.on('dragstart', () => { followUser = false; });
+
+    btnGps.onclick = () => {
+      if (!navigator.geolocation) {
+        statusText.textContent = 'GPS not supported on browser';
+        return;
+      }
+      followUser = true;
+      btnGps.classList.add('gps-on');
+      btnGps.textContent = '📍 Locating...';
+
+      if (watchId !== null) return;
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude, accuracy } = pos.coords;
+          const latlng = [latitude, longitude];
+
+          if (!userMarker) {
+            userMarker = L.circleMarker(latlng, {
+              radius: 8, color: '#ffffff', weight: 3, fillColor: '#3b82f6', fillOpacity: 1
+            }).addTo(map);
+            accuracyCircle = L.circle(latlng, {
+              radius: accuracy, color: '#3b82f6', weight: 1, fillOpacity: 0.15
+            }).addTo(map);
+          } else {
+            userMarker.setLatLng(latlng);
+            accuracyCircle.setLatLng(latlng).setRadius(accuracy);
+          }
+
+          if (followUser) {
+            map.setView(latlng, Math.max(map.getZoom(), 15));
+          }
+          btnGps.textContent = '📍 GPS Live';
+          statusText.textContent = `GPS ±${Math.round(accuracy * 3.28)} ft • Zoom in for lines`;
+        },
+        (err) => {
+          btnGps.classList.remove('gps-on');
+          btnGps.textContent = '📍 Retry GPS';
+          statusText.textContent = err.code === 1
+            ? 'Enable Location in iPhone Settings'
+            : 'GPS Signal Unavailable';
+        },
+        { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+      );
+    };
+
+    // 7. Toggle Property Lines
+    let linesOn = true;
+    const btnLines = document.getElementById('btn-lines');
+    btnLines.onclick = () => {
+      linesOn = !linesOn;
+      if (linesOn) {
+        boundariesGroup.addTo(map);
+        btnLines.classList.add('active');
+        btnLines.textContent = '🗺️ Lines: ON';
+      } else {
+        map.removeLayer(boundariesGroup);
+        btnLines.classList.remove('active');
+        btnLines.textContent = '🗺️ Lines: OFF';
+      }
+    };
+
+    // 8. Toggle Satellite / Topo
+    let isSat = true;
+    const btnBase = document.getElementById('btn-base');
+    btnBase.onclick = () => {
+      isSat = !isSat;
+      if (isSat) {
+        map.removeLayer(topoLayer);
+        satLayer.addTo(map);
+        btnBase.textContent = '🛰️ Satellite';
+      } else {
+        map.removeLayer(satLayer);
+        topoLayer.addTo(map);
+        btnBase.textContent = '⛰️ Topo Map';
+      }
+    };
+  </script>
+</body>
+</html>
